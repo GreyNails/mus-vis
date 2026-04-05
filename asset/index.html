@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>点云音乐可视化</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Noto+Sans+SC:wght@300;400&display=swap');
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:#000;overflow:hidden;font-family:'Noto Sans SC',sans-serif;color:#fff}
+  canvas{display:block;position:fixed;inset:0;z-index:0}
+
+  /* ══════ OVERLAY ══════ */
+  #overlay{
+    position:fixed;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;
+    background:radial-gradient(ellipse at center,rgba(0,0,0,.45),rgba(0,0,0,.95));
+    z-index:900;transition:opacity 1.2s ease;
+  }
+  #overlay.hidden{opacity:0;pointer-events:none}
+  #overlay h1{
+    font-family:'Orbitron',monospace;font-size:2.2rem;font-weight:900;
+    letter-spacing:.3em;margin-bottom:.4em;
+    background:linear-gradient(135deg,#ff6fd8,#3813c2);
+    -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+  }
+  #overlay p{font-size:.85rem;color:rgba(255,255,255,.4);margin-bottom:2em;letter-spacing:.1em}
+  #startBtn{
+    font-family:'Orbitron',monospace;font-size:1rem;font-weight:700;
+    letter-spacing:.25em;padding:1em 3em;border:2px solid rgba(255,255,255,.25);
+    border-radius:60px;background:transparent;color:#fff;cursor:pointer;transition:all .4s;
+  }
+  #startBtn:hover{border-color:#ff6fd8;box-shadow:0 0 40px rgba(255,111,216,.3);transform:scale(1.05)}
+  #loading{display:none;font-size:.8rem;color:rgba(255,255,255,.5);margin-top:1.5em}
+
+  /* ══════ HUD (top-left) ══════ */
+  .ui{position:fixed;z-index:10;pointer-events:none;
+    font-family:'Orbitron',monospace;letter-spacing:.12em;
+    opacity:0;transition:opacity .5s}
+  .ui.show{opacity:1}
+  #hud{top:16px;left:16px;font-size:.55rem;color:rgba(255,255,255,.35)}
+  .m{margin-bottom:5px;display:flex;align-items:center;gap:7px}
+  .m label{width:60px;text-align:right}
+  .br{width:90px;height:2px;background:rgba(255,255,255,.06);border-radius:1px;overflow:hidden}
+  .bf{height:100%;width:0%;border-radius:1px}
+  .br-b .bf{background:linear-gradient(90deg,#3813c2,#ff6fd8)}
+  .br-d .bf{background:linear-gradient(90deg,#f7971e,#ffd200)}
+  .br-v .bf{background:linear-gradient(90deg,#00d2ff,#928dab)}
+  .br-o .bf{background:linear-gradient(90deg,#11998e,#38ef7d)}
+  #info{bottom:14px;left:16px;right:16px;display:flex;justify-content:space-between;
+    font-size:.55rem;color:rgba(255,255,255,.2)}
+
+  /* ══════ FLOATING GLASS PANEL ══════ */
+  #panelWrap{
+    position:fixed;top:12px;right:12px;bottom:12px;z-index:20;
+    display:flex;align-items:flex-start;
+    pointer-events:none;           /* allow clicks through gap */
+    opacity:0;transition:opacity .5s;
+  }
+  #panelWrap.show{opacity:1}
+
+  /* ── Tab handle (always visible) ── */
+  #tab{
+    pointer-events:auto;cursor:pointer;
+    writing-mode:vertical-rl;text-orientation:mixed;
+    font-family:'Orbitron',monospace;font-size:.5rem;font-weight:700;
+    letter-spacing:.25em;color:rgba(255,255,255,.4);
+    padding:14px 6px;margin-top:8px;
+    background:rgba(10,10,28,.65);
+    border-radius:8px 0 0 8px;
+    border:1px solid rgba(255,255,255,.08);border-right:none;
+    backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    transition:all .3s;user-select:none;
+  }
+  #tab:hover{color:rgba(255,255,255,.7);background:rgba(10,10,28,.8)}
+
+  /* ── Panel body ── */
+  #panel{
+    pointer-events:auto;
+    width:280px;height:100%;
+    background:rgba(8,8,22,.78);
+    backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);
+    border:1px solid rgba(255,255,255,.07);
+    border-radius:12px;
+    overflow-y:auto;padding:16px 14px 20px;
+    transform:translateX(calc(100% + 12px));
+    transition:transform .35s cubic-bezier(.4,0,.2,1);
+    scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.08) transparent;
+  }
+  #panel::-webkit-scrollbar{width:3px}
+  #panel::-webkit-scrollbar-thumb{background:rgba(255,255,255,.1);border-radius:2px}
+  #panel.open{transform:translateX(0)}
+
+  .sec{
+    font-family:'Orbitron',monospace;font-size:.48rem;font-weight:700;
+    letter-spacing:.18em;color:rgba(255,255,255,.28);
+    margin:14px 0 6px;padding-bottom:4px;
+    border-bottom:1px solid rgba(255,255,255,.04);
+  }
+  .sec:first-child{margin-top:0}
+  .r{display:flex;align-items:center;gap:5px;margin-bottom:5px}
+  .r label{
+    flex:0 0 78px;font-size:.58rem;color:rgba(255,255,255,.38);
+    text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .r input[type=range]{
+    flex:1;height:2px;-webkit-appearance:none;appearance:none;
+    background:rgba(255,255,255,.1);border-radius:1px;outline:none;
+  }
+  .r input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;width:10px;height:10px;border-radius:50%;
+    background:#ff6fd8;cursor:pointer;border:2px solid rgba(0,0,0,.5);
+  }
+  .r input[type=range]::-moz-range-thumb{
+    width:10px;height:10px;border-radius:50%;
+    background:#ff6fd8;cursor:pointer;border:2px solid rgba(0,0,0,.5);
+  }
+  .r .v{
+    flex:0 0 34px;font-family:'Orbitron',monospace;font-size:.46rem;
+    color:rgba(255,255,255,.4);text-align:left;
+  }
+</style>
+</head>
+<body>
+
+<!-- OVERLAY -->
+<div id="overlay">
+  <h1>POINT CLOUD</h1>
+  <p>3D 点云音乐可视化</p>
+  <button id="startBtn">▶&ensp;START</button>
+  <div id="loading"></div>
+</div>
+
+<!-- HUD -->
+<div id="hud" class="ui">
+  <div class="m"><label>BASS</label><div class="br br-b"><div class="bf" id="bB"></div></div></div>
+  <div class="m"><label>DRUMS</label><div class="br br-d"><div class="bf" id="bD"></div></div></div>
+  <div class="m"><label>VOCALS</label><div class="br br-v"><div class="bf" id="bV"></div></div></div>
+  <div class="m"><label>OTHER</label><div class="br br-o"><div class="bf" id="bO"></div></div></div>
+</div>
+<div id="info" class="ui">
+  <span>PTS <span id="pN">0</span>/<span id="pT">0</span></span>
+  <span id="tm">00:00 / 00:00</span>
+</div>
+
+<!-- FLOATING PANEL -->
+<div id="panelWrap">
+  <div id="tab">SETTINGS</div>
+  <div id="panel">
+
+    <div class="sec">📷 相机</div>
+    <div class="r"><label>起始距离</label><input type="range" data-p="camStart" min="10" max="200" step="1" value="60"><span class="v">60</span></div>
+    <div class="r"><label>终止距离</label><input type="range" data-p="camEnd" min="200" max="1200" step="10" value="550"><span class="v">550</span></div>
+    <div class="r"><label>旋转速度</label><input type="range" data-p="orbitSpd" min="0" max="20" step=".5" value="4"><span class="v">4</span></div>
+    <div class="r"><label>初始偏移</label><input type="range" data-p="tangent" min="0" max="100" step="1" value="30"><span class="v">30</span></div>
+
+    <div class="sec">✨ 粒子</div>
+    <div class="r"><label>基础大小</label><input type="range" data-p="ptSz" min="1" max="30" step=".5" value="6"><span class="v">6</span></div>
+    <div class="r"><label>大小随机</label><input type="range" data-p="ptRnd" min="0" max="14" step=".5" value="3"><span class="v">3</span></div>
+    <div class="r"><label>每拍最少</label><input type="range" data-p="bpMin" min="10" max="600" step="10" value="80"><span class="v">80</span></div>
+    <div class="r"><label>每拍最多</label><input type="range" data-p="bpMax" min="50" max="1500" step="10" value="350"><span class="v">350</span></div>
+
+    <div class="sec">🎵 节拍 (other)</div>
+    <div class="r"><label>灵敏度</label><input type="range" data-p="bThr" min=".05" max=".8" step=".01" value=".30"><span class="v">0.30</span></div>
+    <div class="r"><label>冷却 ms</label><input type="range" data-p="bCD" min="30" max="500" step="10" value="100"><span class="v">100</span></div>
+    <div class="r"><label>高亮最少</label><input type="range" data-p="hlMn" min="5" max="400" step="5" value="40"><span class="v">40</span></div>
+    <div class="r"><label>高亮最多</label><input type="range" data-p="hlMx" min="20" max="600" step="5" value="150"><span class="v">150</span></div>
+    <div class="r"><label>高亮衰减</label><input type="range" data-p="hlDk" min=".94" max=".999" step=".001" value=".985"><span class="v">0.985</span></div>
+
+    <div class="sec">🥁 鼓→缩放</div>
+    <div class="r"><label>缩放强度</label><input type="range" data-p="scI" min="0" max="2" step=".05" value=".55"><span class="v">0.55</span></div>
+
+    <div class="sec">🎤 人声→流动</div>
+    <div class="r"><label>流动距离</label><input type="range" data-p="fDst" min="10" max="600" step="5" value="200"><span class="v">200</span></div>
+    <div class="r"><label>推出速度</label><input type="range" data-p="fPu" min=".01" max=".3" step=".005" value=".08"><span class="v">0.08</span></div>
+    <div class="r"><label>回归速度</label><input type="range" data-p="fRt" min=".005" max=".15" step=".005" value=".02"><span class="v">0.02</span></div>
+    <div class="r"><label>旋涡强度</label><input type="range" data-p="fCurl" min="0" max="1" step=".05" value=".7"><span class="v">0.7</span></div>
+    <div class="r"><label>膨胀强度</label><input type="range" data-p="fRad" min="0" max="1" step=".05" value=".3"><span class="v">0.3</span></div>
+    <div class="r"><label>波频率</label><input type="range" data-p="fFreq" min=".5" max="6" step=".1" value="1.8"><span class="v">1.8</span></div>
+    <div class="r"><label>噪声层</label><input type="range" data-p="fOct" min="1" max="4" step="1" value="3"><span class="v">3</span></div>
+    <div class="r"><label>音量增益</label><input type="range" data-p="fGn" min="1" max="15" step=".5" value="5"><span class="v">5</span></div>
+    <div class="r"><label>色偏强度</label><input type="range" data-p="fClr" min="0" max="1" step=".05" value=".4"><span class="v">0.4</span></div>
+
+    <div class="sec">🎸 低音→去饱和</div>
+    <div class="r"><label>强度</label><input type="range" data-p="dsI" min="0" max="3" step=".1" value="1"><span class="v">1</span></div>
+    <div class="r"><label>增益</label><input type="range" data-p="dsG" min=".5" max="10" step=".5" value="3"><span class="v">3</span></div>
+
+    <div class="sec">🌫️ 场景</div>
+    <div class="r"><label>雾密度</label><input type="range" data-p="fog" min="0" max=".004" step=".0001" value=".0005"><span class="v">5e-4</span></div>
+    <div class="r"><label>背景亮度</label><input type="range" data-p="bgB" min="0" max="30" step="1" value="3"><span class="v">3</span></div>
+
+  </div>
+</div>
+
+<!-- SCRIPTS -->
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.157.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.157.0/examples/jsm/"}}
+</script>
+<script type="module">
+import*as THREE from'three';
+import{PLYLoader}from'three/addons/loaders/PLYLoader.js';
+import{OrbitControls}from'three/addons/controls/OrbitControls.js';
+
+/* ═══════════════ PARAMS ═══════════════ */
+const P={
+  camStart:60,camEnd:550,orbitSpd:4,tangent:30,
+  ptSz:6,ptRnd:3,bpMin:80,bpMax:350,
+  bThr:.30,bCD:100,hlMn:40,hlMx:150,hlDk:.985,
+  scI:.55,
+  fDst:200,fPu:.08,fRt:.02,fCurl:.7,fRad:.3,fFreq:1.8,fOct:3,fGn:5,fClr:.4,
+  dsI:1,dsG:3,
+  fog:.0005,bgB:3,
+};
+
+/* ── wire sliders ── */
+document.querySelectorAll('#panel input[type=range]').forEach(s=>{
+  const k=s.dataset.p,vs=s.nextElementSibling;
+  if(!k)return;
+  s.addEventListener('input',()=>{
+    const v=parseFloat(s.value); P[k]=v;
+    vs.textContent=v<.01&&v>0?v.toExponential(0):v;
+  });
+});
+
+/* ── panel toggle ── */
+const panelEl=document.getElementById('panel');
+const tabEl=document.getElementById('tab');
+tabEl.addEventListener('click',()=>{
+  const o=panelEl.classList.toggle('open');
+  tabEl.textContent=o?'CLOSE':'SETTINGS';
+});
+
+/* ═══════════════ PATHS ═══════════════ */
+const AU={bass:'../bass.wav',drums:'../drums.wav',vocals:'../vocals.wav',other:'../other.wav'};
+const PLY='./999hua.ply';
+
+/* ═══════════════ GLOBALS ═══════════════ */
+let scene,cam,ren,ctrl;
+let mesh;
+let allP,allC,tot=0,rev=0,shuf=[];
+let pA,cA,sA,baseP,hl,fT,bSz;
+let actx,as={},an={},ab={};
+let dur=0,t0=0,play=false;
+let pSpec=null,lBeat=0,cAng=0;
+
+/* ═══════════════════════════════════════
+   CURL NOISE — artistic divergence-free flow
+   3-octave analytical curl of sin-based potential
+   ═══════════════════════════════════════ */
+function curlNoise(x,y,z,t,octaves){
+  let cx=0,cy=0,cz=0;
+  let amp=1, freq=1, total=0;
+  for(let o=0;o<octaves;o++){
+    const fx=x*freq, fy=y*freq, fz=z*freq, ft=t*freq*.7;
+    // Potential field P = (sin(fy+ft)*cos(fz), sin(fz+ft)*cos(fx), sin(fx+ft)*cos(fy))
+    // Curl = ∇ × P
+    // curl_x = dPz/dy - dPy/dz
+    const dPz_dy = freq*Math.cos(fx+ft)*Math.cos(fy);
+    const dPy_dz = -freq*Math.sin(fz+ft)*Math.sin(fx);   // d/dz of sin(fz+ft)*cos(fx)
+    // curl_y = dPx/dz - dPz/dx
+    const dPx_dz = -freq*Math.sin(fy+ft)*Math.sin(fz);
+    const dPz_dx = freq*Math.cos(fx+ft)*Math.cos(fy);     // approx
+    // curl_z = dPy/dx - dPx/dy
+    const dPy_dx = -freq*Math.sin(fz+ft)*Math.sin(fx);
+    const dPx_dy = freq*Math.cos(fy+ft)*Math.cos(fz);
+
+    cx += (dPz_dy - dPy_dz) * amp;
+    cy += (dPx_dz - dPz_dx) * amp;
+    cz += (dPy_dx - dPx_dy) * amp;
+    total += amp;
+    amp *= .5;
+    freq *= 2.1;
+  }
+  const inv = 1/total;
+  return [cx*inv, cy*inv, cz*inv];
+}
+
+/* ═══════════════ THREE ═══════════════ */
+function initThree(){
+  scene=new THREE.Scene();
+  const bg=P.bgB/255;
+  scene.background=new THREE.Color(bg,bg,bg*.95);
+  scene.fog=new THREE.FogExp2(scene.background,P.fog);
+  cam=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.1,8000);
+  cam.position.set(0,10,P.camStart);
+  ren=new THREE.WebGLRenderer({antialias:true});
+  ren.setSize(innerWidth,innerHeight);
+  ren.setPixelRatio(Math.min(devicePixelRatio,2));
+  document.body.appendChild(ren.domElement);
+  ctrl=new OrbitControls(cam,ren.domElement);
+  ctrl.enableDamping=true;ctrl.dampingFactor=.06;
+  ctrl.autoRotate=false;ctrl.enableZoom=false;ctrl.enablePan=false;
+  ctrl.target.set(0,0,0);
+  window.addEventListener('resize',()=>{
+    cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();
+    ren.setSize(innerWidth,innerHeight);
+  });
+}
+
+/* ═══════════════ PLY ═══════════════ */
+function loadPLY(){
+  return new Promise((ok,no)=>{
+    new PLYLoader().load(PLY,g=>{
+      g.computeBoundingBox();
+      const c=new THREE.Vector3();g.boundingBox.getCenter(c);
+      g.translate(-c.x,-c.y,-c.z);
+      g.computeBoundingBox();
+      const sz=new THREE.Vector3();g.boundingBox.getSize(sz);
+      const s=300/Math.max(sz.x,sz.y,sz.z);
+      g.scale(s,s,s);
+      tot=g.getAttribute('position').count;
+      allP=new Float32Array(g.getAttribute('position').array);
+      allC=g.getAttribute('color')?new Float32Array(g.getAttribute('color').array):new Float32Array(tot*3).fill(1);
+      ok();
+    },undefined,no);
+  });
+}
+
+/* ═══════════════ POINT CLOUD ═══════════════ */
+function initPC(){
+  shuf=Array.from({length:tot},(_,i)=>i);
+  for(let i=shuf.length-1;i>0;i--){const j=0|Math.random()*(i+1);[shuf[i],shuf[j]]=[shuf[j],shuf[i]];}
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(tot*3),3));
+  g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(tot*3),3));
+  g.setAttribute('aSize',new THREE.BufferAttribute(new Float32Array(tot),1));
+  pA=g.getAttribute('position');cA=g.getAttribute('color');sA=g.getAttribute('aSize');
+  baseP=new Float32Array(tot*3);hl=new Float32Array(tot);
+  fT=new Float32Array(tot);bSz=new Float32Array(tot);
+  g.setDrawRange(0,0);
+
+  const mat=new THREE.ShaderMaterial({
+    vertexShader:`
+      attribute float aSize;
+      varying vec3 vCol;varying float vD;
+      void main(){
+        vCol=color;
+        vec4 mv=modelViewMatrix*vec4(position,1.);
+        vD=-mv.z;
+        gl_PointSize=aSize*(300./max(-mv.z,1.));
+        gl_PointSize=clamp(gl_PointSize,1.5,30.);
+        gl_Position=projectionMatrix*mv;
+      }`,
+    fragmentShader:`
+      varying vec3 vCol;varying float vD;
+      void main(){
+        float d=length(gl_PointCoord-.5);
+        if(d>.5)discard;
+        float a=smoothstep(.5,.02,d);
+        // Soft glow core
+        float glow=exp(-d*d*12.)*.4;
+        float fog=1.-smoothstep(0.,3000.,vD);
+        gl_FragColor=vec4(vCol*(.15+.85*fog)+glow*vCol,a);
+      }`,
+    vertexColors:true,transparent:true,depthWrite:false,
+    blending:THREE.AdditiveBlending
+  });
+
+  mesh=new THREE.Points(g,mat);
+  mesh.position.set(0,0,0);
+  mesh.frustumCulled=false;
+  scene.add(mesh);
+  document.getElementById('pT').textContent=tot.toLocaleString();
+}
+
+function reveal(n){
+  const end=Math.min(rev+n,tot);
+  for(let i=rev;i<end;i++){
+    const si=shuf[i];
+    const x=allP[si*3],y=allP[si*3+1],z=allP[si*3+2];
+    pA.array[i*3]=x;pA.array[i*3+1]=y;pA.array[i*3+2]=z;
+    baseP[i*3]=x;baseP[i*3+1]=y;baseP[i*3+2]=z;
+    cA.array[i*3]=allC[si*3];cA.array[i*3+1]=allC[si*3+1];cA.array[i*3+2]=allC[si*3+2];
+    const sz=P.ptSz+Math.random()*P.ptRnd;
+    sA.array[i]=sz;bSz[i]=sz;hl[i]=.5;fT[i]=0;
+  }
+  rev=end;
+  mesh.geometry.setDrawRange(0,rev);
+  pA.needsUpdate=cA.needsUpdate=sA.needsUpdate=true;
+}
+
+/* ═══════════════ AUDIO ═══════════════ */
+async function loadAud(){
+  actx=new(window.AudioContext||window.webkitAudioContext)();
+  await Promise.all(['bass','drums','vocals','other'].map(async n=>{
+    const r=await fetch(AU[n]);ab[n]=await actx.decodeAudioData(await r.arrayBuffer());
+  }));
+  dur=ab.bass.duration;
+}
+function startAud(){
+  ['bass','drums','vocals','other'].forEach(n=>{
+    const s=actx.createBufferSource();s.buffer=ab[n];
+    const a=actx.createAnalyser();a.fftSize=2048;a.smoothingTimeConstant=.75;
+    s.connect(a);a.connect(actx.destination);as[n]=s;an[n]=a;
+  });
+  const t=actx.currentTime+.05;
+  ['bass','drums','vocals','other'].forEach(n=>as[n].start(t));
+  t0=t;play=true;
+  as.bass.onended=()=>{play=false;if(rev<tot)reveal(tot-rev);};
+}
+function vol(a){
+  const d=new Uint8Array(a.frequencyBinCount);a.getByteTimeDomainData(d);
+  let s=0;for(let i=0;i<d.length;i++){const v=(d[i]-128)/128;s+=v*v;}
+  return Math.sqrt(s/d.length);
+}
+function beat(a,now){
+  const sp=new Uint8Array(a.frequencyBinCount);a.getByteFrequencyData(sp);
+  if(!pSpec){pSpec=new Uint8Array(sp);return false;}
+  let fx=0;const bn=Math.min(sp.length,512);
+  for(let i=0;i<bn;i++){const d=sp[i]-pSpec[i];if(d>0)fx+=d;}
+  fx/=bn*255;pSpec.set(sp);
+  if(fx>P.bThr&&(now-lBeat)>P.bCD){lBeat=now;return true;}return false;
+}
+function ease(t){return t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;}
+
+/* ═══════════════ MAIN LOOP ═══════════════ */
+function loop(){
+  requestAnimationFrame(loop);
+  const now=performance.now();
+  const el=play?(actx.currentTime-t0):(dur||0);
+  const pr=Math.min(Math.max(el/(dur||1),0),1);
+
+  // Scene
+  const bg=P.bgB/255;
+  scene.background.setRGB(bg,bg,bg*.95);
+  if(scene.fog){scene.fog.color.copy(scene.background);scene.fog.density=P.fog;}
+
+  // ── Camera ──
+  if(rev>0){
+    const ep=ease(pr);
+    const dist=P.camStart+(P.camEnd-P.camStart)*ep;
+    const tO=P.tangent*(1-ep);
+    ctrl.target.x+=(tO*.5-ctrl.target.x)*.03;
+    ctrl.target.y+=(tO*.2-ctrl.target.y)*.03;
+    ctrl.target.z+=(tO*.1-ctrl.target.z)*.03;
+    const dB=play?vol(an.drums)*.02:0;
+    cAng+=P.orbitSpd*.001+dB;
+    const wx=Math.sin(cAng)*dist+ctrl.target.x;
+    const wy=ctrl.target.y+dist*.1*(1-ep*.8);
+    const wz=Math.cos(cAng)*dist+ctrl.target.z;
+    cam.position.x+=(wx-cam.position.x)*.04;
+    cam.position.y+=(wy-cam.position.y)*.04;
+    cam.position.z+=(wz-cam.position.z)*.04;
+  }
+
+  // ── Generate pts ──
+  if(play&&rev<tot){
+    if(beat(an.other,now)){
+      reveal(P.bpMin+Math.floor(Math.random()*(P.bpMax-P.bpMin)));
+    }
+    const ex=Math.floor(pr*tot);
+    if(rev<ex)reveal(Math.min(ex-rev,24));
+    else reveal(2);
+  }
+  if(rev===0){ctrl.update();ren.render(scene,cam);return;}
+
+  const vB=play?vol(an.bass):0;
+  const vD=play?vol(an.drums):0;
+  const vV=play?vol(an.vocals):0;
+  const vO=play?vol(an.other):0;
+
+  // Beat highlight
+  if((now-lBeat)<50&&rev>0){
+    const n=P.hlMn+Math.floor(Math.random()*(P.hlMx-P.hlMn));
+    for(let k=0;k<n;k++)hl[Math.floor(Math.random()*rev)]=1;
+  }
+
+  // Drums scale
+  const sc=1+vD*P.scI;
+  mesh.scale.set(sc,sc,sc);
+
+  // Flow target
+  const fTgt=Math.min(vV*P.fGn,1);
+  const time=now*.001;
+
+  // ── Per-point ──
+  for(let i=0;i<rev;i++){
+    const bx=baseP[i*3],by=baseP[i*3+1],bz=baseP[i*3+2];
+
+    /* ════ ARTISTIC CURL-NOISE FLOW ════
+       Multi-octave curl noise for smooth, swirling organic streams
+       + tangential vortex for global rotation
+       + radial expansion for breathing bloom
+       Result: aurora / jellyfish tentacle aesthetic */
+
+    // Sample curl noise at particle rest position (scaled to noise space)
+    const nScale = .008 * P.fFreq;
+    const [cx,cy,cz] = curlNoise(
+      bx*nScale, by*nScale, bz*nScale,
+      time*.35,
+      P.fOct
+    );
+
+    // Tangential vortex (swirl around Y-axis)
+    const rxz=Math.sqrt(bx*bx+bz*bz)+.01;
+    const tanX=-bz/rxz, tanZ=bx/rxz;
+
+    // Radial outward
+    const dist3=Math.sqrt(bx*bx+by*by+bz*bz)+.01;
+    const radX=bx/dist3, radY=by/dist3, radZ=bz/dist3;
+
+    // Blend: curl noise + tangential vortex + radial
+    const curlW = P.fCurl;
+    const radW  = P.fRad;
+    let fdx = cx*curlW + tanX*curlW*.5 + radX*radW;
+    let fdy = cy*curlW*.8              + radY*radW*.5;
+    let fdz = cz*curlW + tanZ*curlW*.5 + radZ*radW;
+    const fl=Math.sqrt(fdx*fdx+fdy*fdy+fdz*fdz)+.001;
+    fdx/=fl; fdy/=fl; fdz/=fl;
+
+    // Smooth interpolation
+    if(fTgt>fT[i]) fT[i]+=(fTgt-fT[i])*P.fPu;
+    else           fT[i]+=(fTgt-fT[i])*P.fRt;
+
+    // Per-point wave modulation (smooth, position-based)
+    const w=.55+.45*Math.sin(bx*.013+by*.011+bz*.017+time*.5);
+    const spr=fT[i]*P.fDst*w;
+
+    pA.array[i*3]  =bx+fdx*spr;
+    pA.array[i*3+1]=by+fdy*spr;
+    pA.array[i*3+2]=bz+fdz*spr;
+
+    // Highlight decay
+    if(hl[i]>.005)hl[i]*=P.hlDk; else hl[i]=0;
+
+    // ── Color ──
+    const si=shuf[i];
+    const oR=allC[si*3],oG=allC[si*3+1],oB=allC[si*3+2];
+
+    // Desaturation (bass)
+    const dA=Math.min(vB*P.dsI*P.dsG,1);
+    const gr=oR*.299+oG*.587+oB*.114;
+    let cr=oR+(gr-oR)*dA, cg=oG+(gr-oG)*dA, cb=oB+(gr-oB)*dA;
+
+    // Flow color shift: tint particles toward cool blue/violet when flowing
+    const flowAmt=fT[i]*P.fClr;
+    if(flowAmt>.01){
+      // Shift toward a cool palette based on curl direction
+      const tintR=.4+cx*.3, tintG=.5+cy*.2, tintB=.9;
+      cr=cr*(1-flowAmt)+tintR*flowAmt;
+      cg=cg*(1-flowAmt)+tintG*flowAmt;
+      cb=cb*(1-flowAmt)+tintB*flowAmt;
+    }
+
+    // Highlight: additive brighten
+    const h=hl[i];
+    if(h>0){cr+=(1-cr)*h;cg+=(1-cg)*h;cb+=(1-cb)*h;}
+    cA.array[i*3]=cr;cA.array[i*3+1]=cg;cA.array[i*3+2]=cb;
+
+    // Size
+    const bp=Math.max(0,1-(now-lBeat)/300);
+    sA.array[i]=bSz[i]+bp*2+vD*2.5+h*5;
+  }
+
+  pA.needsUpdate=cA.needsUpdate=sA.needsUpdate=true;
+
+  // HUD
+  document.getElementById('bB').style.width=Math.min(vB*300,100)+'%';
+  document.getElementById('bD').style.width=Math.min(vD*300,100)+'%';
+  document.getElementById('bV').style.width=Math.min(vV*300,100)+'%';
+  document.getElementById('bO').style.width=Math.min(vO*300,100)+'%';
+  document.getElementById('pN').textContent=rev.toLocaleString();
+  const mn=Math.floor(el/60),sc2=Math.floor(el%60);
+  const tmn=Math.floor(dur/60),tsc=Math.floor(dur%60);
+  document.getElementById('tm').textContent=
+    `${String(mn).padStart(2,'0')}:${String(sc2).padStart(2,'0')} / ${String(tmn).padStart(2,'0')}:${String(tsc).padStart(2,'0')}`;
+
+  ctrl.update();ren.render(scene,cam);
+}
+
+/* ═══════════════ MAIN ═══════════════ */
+async function main(){
+  initThree();
+  document.getElementById('startBtn').addEventListener('click',async()=>{
+    const ld=document.getElementById('loading');
+    document.getElementById('startBtn').style.display='none';
+    ld.style.display='block';
+    try{
+      ld.textContent='正在加载点云模型…';await loadPLY();initPC();
+      ld.textContent='正在加载音频…';await loadAud();
+      ld.textContent='准备就绪…';await new Promise(r=>setTimeout(r,200));
+      document.getElementById('overlay').classList.add('hidden');
+      document.getElementById('hud').classList.add('show');
+      document.getElementById('info').classList.add('show');
+      document.getElementById('panelWrap').classList.add('show');
+      panelEl.classList.add('open');
+      tabEl.textContent='CLOSE';
+      startAud();
+    }catch(e){ld.textContent='加载失败: '+e.message;console.error(e);}
+  });
+  loop();
+}
+main();
+</script>
+</body>
+</html>

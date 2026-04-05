@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>点云音乐可视化 — Point Cloud Music Visualizer</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Noto+Sans+SC:wght@300;400&display=swap');
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; font-family: 'Noto Sans SC', sans-serif; color: #fff; }
+  canvas { display: block; }
+
+  #overlay {
+    position: fixed; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0.6) 0%, rgba(0,0,0,0.95) 100%);
+    z-index: 200; transition: opacity 1.2s ease;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  #overlay h1 {
+    font-family: 'Orbitron', monospace; font-size: 2.4rem; font-weight: 900;
+    letter-spacing: 0.3em; text-transform: uppercase; margin-bottom: 0.5em;
+    background: linear-gradient(135deg, #ff6fd8, #3813c2);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  #overlay p { font-size: 0.95rem; color: rgba(255,255,255,0.5); margin-bottom: 2em; letter-spacing: 0.1em; }
+  #startBtn {
+    font-family: 'Orbitron', monospace; font-size: 1.1rem; font-weight: 700;
+    letter-spacing: 0.25em; padding: 1em 3em; border: 2px solid rgba(255,255,255,0.3);
+    border-radius: 60px; background: transparent; color: #fff; cursor: pointer;
+    transition: all 0.4s ease;
+  }
+  #startBtn:hover { border-color: #ff6fd8; box-shadow: 0 0 40px rgba(255,111,216,0.3); transform: scale(1.05); }
+  #loading { display: none; font-size: 0.85rem; color: rgba(255,255,255,0.5); margin-top: 1.5em; letter-spacing: 0.1em; }
+
+  #hud {
+    position: fixed; top: 20px; left: 20px; z-index: 100;
+    font-family: 'Orbitron', monospace; font-size: 0.65rem;
+    letter-spacing: 0.15em; color: rgba(255,255,255,0.4); pointer-events: none;
+  }
+  #hud .meter { margin-bottom: 8px; display: flex; align-items: center; gap: 10px; }
+  #hud .meter label { width: 80px; text-align: right; }
+  #hud .bar { width: 120px; height: 3px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; }
+  #hud .bar-fill { height: 100%; width: 0%; border-radius: 2px; transition: width 0.05s linear; }
+  #hud .bar-bass   .bar-fill { background: linear-gradient(90deg, #3813c2, #ff6fd8); }
+  #hud .bar-drums  .bar-fill { background: linear-gradient(90deg, #f7971e, #ffd200); }
+  #hud .bar-vocals .bar-fill { background: linear-gradient(90deg, #00d2ff, #928dab); }
+  #hud .bar-other  .bar-fill { background: linear-gradient(90deg, #11998e, #38ef7d); }
+
+  #pointCount {
+    position: fixed; bottom: 20px; left: 20px; z-index: 100;
+    font-family: 'Orbitron', monospace; font-size: 0.6rem;
+    letter-spacing: 0.2em; color: rgba(255,255,255,0.25); pointer-events: none;
+  }
+  #timer {
+    position: fixed; bottom: 20px; right: 20px; z-index: 100;
+    font-family: 'Orbitron', monospace; font-size: 0.7rem;
+    letter-spacing: 0.15em; color: rgba(255,255,255,0.3); pointer-events: none;
+  }
+</style>
+</head>
+<body>
+
+<div id="overlay">
+  <h1>POINT CLOUD</h1>
+  <p>3D 点云音乐可视化</p>
+  <button id="startBtn">▶&ensp;START</button>
+  <div id="loading">正在加载点云与音频数据…</div>
+</div>
+
+<div id="hud" style="display:none;">
+  <div class="meter"><label>BASS</label><div class="bar bar-bass"><div class="bar-fill" id="barBass"></div></div></div>
+  <div class="meter"><label>DRUMS</label><div class="bar bar-drums"><div class="bar-fill" id="barDrums"></div></div></div>
+  <div class="meter"><label>VOCALS</label><div class="bar bar-vocals"><div class="bar-fill" id="barVocals"></div></div></div>
+  <div class="meter"><label>OTHER</label><div class="bar bar-other"><div class="bar-fill" id="barOther"></div></div></div>
+</div>
+<div id="pointCount" style="display:none;">POINTS: <span id="ptNum">0</span> / <span id="ptTotal">0</span></div>
+<div id="timer" style="display:none;">00:00 / 00:00</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.157.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.157.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { PLYLoader }     from 'three/addons/loaders/PLYLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ═══════════════════════════════════════════════════════
+//  CONFIG — 在此调参
+// ═══════════════════════════════════════════════════════
+const AUDIO_FILES = {
+  bass:   '../bass.wav',
+  drums:  '../drums.wav',
+  vocals: '../vocals.wav',
+  other:  '../other.wav'
+};
+const PLY_FILE = './999hua.ply';
+
+// ── Point generation ──
+const POINTS_PER_BEAT_MIN    = 80;
+const POINTS_PER_BEAT_MAX    = 350;
+const BASELINE_PTS_PER_FRAME = 2;
+
+// ── Beat detection (other.wav) ──
+const BEAT_THRESHOLD   = 0.30;
+const BEAT_COOLDOWN_MS = 100;
+
+// ── Beat highlight flash (other.wav) ──
+const HIGHLIGHT_PTS_MIN     = 40;
+const HIGHLIGHT_PTS_MAX     = 150;
+const HIGHLIGHT_DECAY       = 0.985;   // per frame multiplier (closer to 1 = slower fade)
+
+// ── Drums → scale pulsation ──
+const SCALE_INTENSITY = 0.55;
+
+// ── Vocals → flow / diffuse streams ──
+const FLOW_MAX_DIST       = 200;   // maximum displacement pixels
+const FLOW_RETURN_LERP    = 0.025; // slow return (organic feel)
+const FLOW_PUSH_LERP      = 0.09;  // fast push
+const FLOW_GROUP_COUNT    = 32;    // distinct stream directions
+
+// ── Bass → desaturation ──
+const DESAT_INTENSITY = 1.0;
+
+// ── Camera journey ──
+const CAM_START_DIST       = 12;    // very close (almost inside)
+const CAM_END_DIST         = 550;   // far enough for full view
+const CAM_TANGENT_OFFSET   = new THREE.Vector3(200, 100, 140);
+const CAM_ORBIT_BASE_SPEED = 0.003;
+
+// ═══════════════════════════════════════════════════════
+//  GLOBALS
+// ═══════════════════════════════════════════════════════
+let scene, camera, renderer, controls;
+let pointsMesh;
+let allPositions, allColors;
+let totalPoints = 0, revealedCount = 0;
+let shuffledIndices = [];
+let posAttr, colAttr, sizeAttr;
+let basePositions;
+let highlightArr;
+
+// Flow
+let flowGroupId;
+let flowDirs = [];
+let flowCurrentT;
+
+// Audio
+let audioCtx, audioSources = {}, analysers = {}, audioBuffers = {};
+let audioDuration = 0, startTime = 0, isPlaying = false;
+
+// Beat
+let prevSpectrum = null, lastBeatTime = 0;
+
+// Camera
+let camAngle = 0;
+
+// ═══════════════════════════════════════════════════════
+//  THREE.JS SETUP
+// ═══════════════════════════════════════════════════════
+function initThree() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x030306);
+  scene.fog = new THREE.FogExp2(0x030306, 0.0005);
+
+  camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 8000);
+  camera.position.set(0, 5, CAM_START_DIST);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  document.body.appendChild(renderer.domElement);
+
+  // OrbitControls — we drive position/target manually but keep damping
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping  = true;
+  controls.dampingFactor  = 0.05;
+  controls.autoRotate     = false;
+  controls.enableRotate   = true;   // user can still drag
+  controls.enableZoom     = false;  // zoom driven by song progress
+  controls.enablePan      = false;
+  // Start looking off-center (tangent direction)
+  controls.target.copy(CAM_TANGENT_OFFSET);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+}
+
+// ═══════════════════════════════════════════════════════
+//  PLY LOADING
+// ═══════════════════════════════════════════════════════
+function loadPLY() {
+  return new Promise((resolve, reject) => {
+    new PLYLoader().load(PLY_FILE, (geo) => {
+      geo.computeBoundingBox();
+      const box = geo.boundingBox;
+      const c = new THREE.Vector3(); box.getCenter(c);
+      geo.translate(-c.x, -c.y, -c.z);
+
+      const sz = new THREE.Vector3(); box.getSize(sz);
+      const s = 300 / Math.max(sz.x, sz.y, sz.z);
+      geo.scale(s, s, s);
+
+      const pa = geo.getAttribute('position').array;
+      totalPoints  = pa.length / 3;
+      allPositions = new Float32Array(pa);
+      allColors    = geo.getAttribute('color')
+        ? new Float32Array(geo.getAttribute('color').array)
+        : new Float32Array(totalPoints * 3).fill(1);
+      resolve();
+    }, undefined, reject);
+  });
+}
+
+// ═══════════════════════════════════════════════════════
+//  POINT CLOUD INIT
+// ═══════════════════════════════════════════════════════
+function initPointCloud() {
+  // Shuffle for random reveal
+  shuffledIndices = Array.from({ length: totalPoints }, (_, i) => i);
+  for (let i = shuffledIndices.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffledIndices[i], shuffledIndices[j]] = [shuffledIndices[j], shuffledIndices[i]];
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(totalPoints * 3), 3));
+  geo.setAttribute('color',    new THREE.BufferAttribute(new Float32Array(totalPoints * 3), 3));
+  geo.setAttribute('aSize',    new THREE.BufferAttribute(new Float32Array(totalPoints), 1));
+  posAttr  = geo.getAttribute('position');
+  colAttr  = geo.getAttribute('color');
+  sizeAttr = geo.getAttribute('aSize');
+
+  basePositions = new Float32Array(totalPoints * 3);
+  highlightArr  = new Float32Array(totalPoints);
+  flowCurrentT  = new Float32Array(totalPoints);
+
+  // Flow groups: assign each point & generate direction per group
+  flowGroupId = new Uint8Array(totalPoints);
+  for (let i = 0; i < totalPoints; i++)
+    flowGroupId[i] = Math.floor(Math.random() * FLOW_GROUP_COUNT);
+
+  for (let g = 0; g < FLOW_GROUP_COUNT; g++) {
+    const th = Math.random() * Math.PI * 2;
+    const ph = Math.acos(2 * Math.random() - 1);
+    flowDirs.push(new THREE.Vector3(
+      Math.sin(ph) * Math.cos(th),
+      Math.sin(ph) * Math.sin(th),
+      Math.cos(ph)
+    ));
+  }
+
+  geo.setDrawRange(0, 0);
+
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: `
+      attribute float aSize;
+      varying vec3 vColor;
+      varying float vDist;
+      void main() {
+        vColor = color;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vDist = -mv.z;
+        gl_PointSize = aSize * (280.0 / max(-mv.z, 1.0));
+        gl_PointSize = clamp(gl_PointSize, 1.0, 20.0);
+        gl_Position  = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vDist;
+      void main() {
+        vec2 uv = gl_PointCoord - 0.5;
+        float d = length(uv);
+        if (d > 0.5) discard;
+        float a = smoothstep(0.5, 0.08, d);
+        // Slight glow falloff with distance
+        float fogF = 1.0 - smoothstep(0.0, 2500.0, vDist);
+        gl_FragColor = vec4(vColor * (0.3 + 0.7 * fogF), a);
+      }
+    `,
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+
+  pointsMesh = new THREE.Points(geo, mat);
+  scene.add(pointsMesh);
+  document.getElementById('ptTotal').textContent = totalPoints.toLocaleString();
+}
+
+// ═══════════════════════════════════════════════════════
+//  REVEAL POINTS
+// ═══════════════════════════════════════════════════════
+function revealPoints(count) {
+  const end = Math.min(revealedCount + count, totalPoints);
+  for (let i = revealedCount; i < end; i++) {
+    const si = shuffledIndices[i];
+    const px = allPositions[si * 3],
+          py = allPositions[si * 3 + 1],
+          pz = allPositions[si * 3 + 2];
+
+    posAttr.array[i * 3]     = px;
+    posAttr.array[i * 3 + 1] = py;
+    posAttr.array[i * 3 + 2] = pz;
+    basePositions[i * 3]     = px;
+    basePositions[i * 3 + 1] = py;
+    basePositions[i * 3 + 2] = pz;
+
+    colAttr.array[i * 3]     = allColors[si * 3];
+    colAttr.array[i * 3 + 1] = allColors[si * 3 + 1];
+    colAttr.array[i * 3 + 2] = allColors[si * 3 + 2];
+
+    sizeAttr.array[i]   = 2.0 + Math.random() * 1.5;
+    highlightArr[i]     = 0.8;       // newly spawned points flash slightly
+    flowCurrentT[i]     = 0;
+  }
+  revealedCount = end;
+  pointsMesh.geometry.setDrawRange(0, revealedCount);
+  posAttr.needsUpdate  = true;
+  colAttr.needsUpdate  = true;
+  sizeAttr.needsUpdate = true;
+}
+
+// ═══════════════════════════════════════════════════════
+//  AUDIO
+// ═══════════════════════════════════════════════════════
+async function loadAudio() {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  await Promise.all(['bass','drums','vocals','other'].map(async n => {
+    const r = await fetch(AUDIO_FILES[n]);
+    audioBuffers[n] = await audioCtx.decodeAudioData(await r.arrayBuffer());
+  }));
+  audioDuration = audioBuffers.bass.duration;
+}
+
+function startAudio() {
+  ['bass','drums','vocals','other'].forEach(n => {
+    const s = audioCtx.createBufferSource();
+    s.buffer = audioBuffers[n];
+    const a = audioCtx.createAnalyser();
+    a.fftSize = 2048;
+    a.smoothingTimeConstant = 0.75;
+    s.connect(a); a.connect(audioCtx.destination);
+    audioSources[n] = s; analysers[n] = a;
+  });
+  const t = audioCtx.currentTime + 0.05;
+  ['bass','drums','vocals','other'].forEach(n => audioSources[n].start(t));
+  startTime = t; isPlaying = true;
+  audioSources.bass.onended = () => {
+    isPlaying = false;
+    if (revealedCount < totalPoints) revealPoints(totalPoints - revealedCount);
+  };
+}
+
+// ═══════════════════════════════════════════════════════
+//  HELPERS
+// ═══════════════════════════════════════════════════════
+function getVolume(ana) {
+  const d = new Uint8Array(ana.frequencyBinCount);
+  ana.getByteTimeDomainData(d);
+  let s = 0;
+  for (let i = 0; i < d.length; i++) { const v = (d[i] - 128) / 128; s += v * v; }
+  return Math.sqrt(s / d.length);
+}
+
+function detectBeat(ana, now) {
+  const sp = new Uint8Array(ana.frequencyBinCount);
+  ana.getByteFrequencyData(sp);
+  if (!prevSpectrum) { prevSpectrum = new Uint8Array(sp); return false; }
+  let flux = 0;
+  const bins = Math.min(sp.length, 512);
+  for (let i = 0; i < bins; i++) { const d = sp[i] - prevSpectrum[i]; if (d > 0) flux += d; }
+  flux /= bins * 255;
+  prevSpectrum.set(sp);
+  if (flux > BEAT_THRESHOLD && (now - lastBeatTime) > BEAT_COOLDOWN_MS) { lastBeatTime = now; return true; }
+  return false;
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2;
+}
+
+// ═══════════════════════════════════════════════════════
+//  MAIN LOOP
+// ═══════════════════════════════════════════════════════
+function animate() {
+  requestAnimationFrame(animate);
+
+  const now     = performance.now();
+  const elapsed = isPlaying ? (audioCtx.currentTime - startTime) : (audioDuration || 0);
+  const prog    = Math.min(Math.max(elapsed / (audioDuration || 1), 0), 1);
+
+  // ─────────────────────────────────────────
+  //  CAMERA JOURNEY
+  //  · distance:  very close → far
+  //  · look-at:   tangent offset → center (0,0,0)
+  //  · orbit:     continuous rotation
+  // ─────────────────────────────────────────
+  if (revealedCount > 0) {
+    const ep = easeInOutCubic(prog);
+
+    // Distance
+    const dist = CAM_START_DIST + (CAM_END_DIST - CAM_START_DIST) * ep;
+
+    // Target slides from tangent offset → origin
+    const tgtX = CAM_TANGENT_OFFSET.x * (1 - ep);
+    const tgtY = CAM_TANGENT_OFFSET.y * (1 - ep);
+    const tgtZ = CAM_TANGENT_OFFSET.z * (1 - ep);
+
+    // Smooth lerp the controls target
+    controls.target.x += (tgtX - controls.target.x) * 0.04;
+    controls.target.y += (tgtY - controls.target.y) * 0.04;
+    controls.target.z += (tgtZ - controls.target.z) * 0.04;
+
+    // Orbit angle
+    const drumBoost = isPlaying ? getVolume(analysers.drums) * 0.015 : 0;
+    camAngle += CAM_ORBIT_BASE_SPEED + drumBoost;
+
+    const wantX = Math.sin(camAngle) * dist;
+    const wantY = controls.target.y + dist * 0.18 * (1 - ep);
+    const wantZ = Math.cos(camAngle) * dist;
+
+    camera.position.x += (wantX - camera.position.x) * 0.045;
+    camera.position.y += (wantY - camera.position.y) * 0.045;
+    camera.position.z += (wantZ - camera.position.z) * 0.045;
+  }
+
+  // ─────────────────────────────────────────
+  //  POINT GENERATION
+  // ─────────────────────────────────────────
+  if (isPlaying && revealedCount < totalPoints) {
+    if (detectBeat(analysers.other, now)) {
+      const n = POINTS_PER_BEAT_MIN + Math.floor(Math.random() * (POINTS_PER_BEAT_MAX - POINTS_PER_BEAT_MIN));
+      revealPoints(n);
+    }
+    const expected = Math.floor(prog * totalPoints);
+    if (revealedCount < expected)
+      revealPoints(Math.min(expected - revealedCount, BASELINE_PTS_PER_FRAME * 12));
+    else
+      revealPoints(BASELINE_PTS_PER_FRAME);
+  }
+
+  if (revealedCount === 0) { controls.update(); renderer.render(scene, camera); return; }
+
+  // ── Audio volumes ──
+  const vBass   = isPlaying ? getVolume(analysers.bass)   : 0;
+  const vDrums  = isPlaying ? getVolume(analysers.drums)  : 0;
+  const vVocals = isPlaying ? getVolume(analysers.vocals) : 0;
+  const vOther  = isPlaying ? getVolume(analysers.other)  : 0;
+
+  // ─────────────────────────────────────────
+  //  BEAT HIGHLIGHT (other.wav)
+  //  Random points flash white, slowly fade back
+  // ─────────────────────────────────────────
+  const justBeat = (now - lastBeatTime) < 60;
+  if (justBeat && revealedCount > 0) {
+    const hlN = HIGHLIGHT_PTS_MIN + Math.floor(Math.random() * (HIGHLIGHT_PTS_MAX - HIGHLIGHT_PTS_MIN));
+    for (let k = 0; k < hlN; k++) {
+      highlightArr[Math.floor(Math.random() * revealedCount)] = 1.0;
+    }
+  }
+
+  // ─────────────────────────────────────────
+  //  DRUMS → Scale
+  // ─────────────────────────────────────────
+  const sc = 1.0 + vDrums * SCALE_INTENSITY;
+  pointsMesh.scale.set(sc, sc, sc);
+
+  // ─────────────────────────────────────────
+  //  VOCALS → Flow / diffuse & return
+  //  Each group of particles streams outward along a
+  //  shared direction, then pulls back when volume drops
+  // ─────────────────────────────────────────
+  const flowTarget = Math.min(vVocals * 5.0, 1.0);
+  const time = now * 0.001;
+
+  // Slowly drift some group directions for organic feel
+  if (Math.random() < 0.015) {
+    const g = Math.floor(Math.random() * FLOW_GROUP_COUNT);
+    const th = Math.random() * Math.PI * 2;
+    const ph = Math.acos(2 * Math.random() - 1);
+    flowDirs[g].set(
+      Math.sin(ph) * Math.cos(th),
+      Math.sin(ph) * Math.sin(th),
+      Math.cos(ph)
+    );
+  }
+
+  // ─────────────────────────────────────────
+  //  PER-POINT UPDATE
+  // ─────────────────────────────────────────
+  for (let i = 0; i < revealedCount; i++) {
+    const bx = basePositions[i * 3];
+    const by = basePositions[i * 3 + 1];
+    const bz = basePositions[i * 3 + 2];
+
+    // ── Flow ──
+    const gid = flowGroupId[i % totalPoints];
+    const dir = flowDirs[gid];
+
+    // Push toward target, return toward 0
+    if (flowTarget > flowCurrentT[i])
+      flowCurrentT[i] += (flowTarget - flowCurrentT[i]) * FLOW_PUSH_LERP;
+    else
+      flowCurrentT[i] += (flowTarget - flowCurrentT[i]) * FLOW_RETURN_LERP;
+
+    const ft = flowCurrentT[i];
+    const dist = Math.sqrt(bx*bx + by*by + bz*bz) + 0.01;
+    const radX = bx / dist, radY = by / dist, radZ = bz / dist;
+
+    // Per-point variation: sine wave modulation for organic stream feel
+    const wave = 0.5 + 0.5 * Math.sin(i * 0.043 + time * 1.2 + gid * 2.1);
+    const spread = ft * FLOW_MAX_DIST * wave;
+
+    // Mix: 60% group direction + 40% radial outward
+    const dx = (dir.x * 0.6 + radX * 0.4) * spread;
+    const dy = (dir.y * 0.6 + radY * 0.4) * spread;
+    const dz = (dir.z * 0.6 + radZ * 0.4) * spread;
+
+    posAttr.array[i * 3]     = bx + dx;
+    posAttr.array[i * 3 + 1] = by + dy;
+    posAttr.array[i * 3 + 2] = bz + dz;
+
+    // ── Highlight decay ──
+    if (highlightArr[i] > 0.005)
+      highlightArr[i] *= HIGHLIGHT_DECAY;
+    else
+      highlightArr[i] = 0;
+
+    // ── Color: desaturation (bass) + highlight glow ──
+    const si = shuffledIndices[i];
+    const oR = allColors[si * 3], oG = allColors[si * 3 + 1], oB = allColors[si * 3 + 2];
+
+    const dA = Math.min(vBass * DESAT_INTENSITY * 3.0, 1.0);
+    const gray = oR * 0.299 + oG * 0.587 + oB * 0.114;
+    let cR = oR + (gray - oR) * dA;
+    let cG = oG + (gray - oG) * dA;
+    let cB = oB + (gray - oB) * dA;
+
+    // Highlight: additive brighten toward white
+    const hl = highlightArr[i];
+    if (hl > 0) {
+      cR = cR + (1.0 - cR) * hl;
+      cG = cG + (1.0 - cG) * hl;
+      cB = cB + (1.0 - cB) * hl;
+    }
+
+    colAttr.array[i * 3]     = cR;
+    colAttr.array[i * 3 + 1] = cG;
+    colAttr.array[i * 3 + 2] = cB;
+
+    // ── Size: beat pulse + drum + highlight ──
+    const beatPulse = Math.max(0, 1.0 - (now - lastBeatTime) / 300);
+    sizeAttr.array[i] = 2.0 + beatPulse * 1.5 + vDrums * 2.5 + hl * 5.0;
+  }
+
+  posAttr.needsUpdate  = true;
+  colAttr.needsUpdate  = true;
+  sizeAttr.needsUpdate = true;
+
+  // ── HUD ──
+  document.getElementById('barBass').style.width   = Math.min(vBass   * 300, 100) + '%';
+  document.getElementById('barDrums').style.width  = Math.min(vDrums  * 300, 100) + '%';
+  document.getElementById('barVocals').style.width = Math.min(vVocals * 300, 100) + '%';
+  document.getElementById('barOther').style.width  = Math.min(vOther  * 300, 100) + '%';
+  document.getElementById('ptNum').textContent     = revealedCount.toLocaleString();
+
+  const m = Math.floor(elapsed / 60), s = Math.floor(elapsed % 60);
+  const tm = Math.floor(audioDuration / 60), ts = Math.floor(audioDuration % 60);
+  document.getElementById('timer').textContent =
+    `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')} / ${String(tm).padStart(2,'0')}:${String(ts).padStart(2,'0')}`;
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+// ═══════════════════════════════════════════════════════
+//  MAIN
+// ═══════════════════════════════════════════════════════
+async function main() {
+  initThree();
+  const btn = document.getElementById('startBtn');
+  const ld  = document.getElementById('loading');
+
+  btn.addEventListener('click', async () => {
+    btn.style.display = 'none';
+    ld.style.display  = 'block';
+    try {
+      ld.textContent = '正在加载点云模型…';
+      await loadPLY();
+      initPointCloud();
+
+      ld.textContent = '正在加载音频…';
+      await loadAudio();
+
+      ld.textContent = '准备就绪…';
+      await new Promise(r => setTimeout(r, 300));
+
+      document.getElementById('overlay').classList.add('hidden');
+      document.getElementById('hud').style.display        = 'block';
+      document.getElementById('pointCount').style.display = 'block';
+      document.getElementById('timer').style.display      = 'block';
+      startAudio();
+    } catch (err) {
+      ld.textContent = '加载失败: ' + err.message;
+      console.error(err);
+    }
+  });
+
+  animate();
+}
+
+main();
+</script>
+</body>
+</html>
